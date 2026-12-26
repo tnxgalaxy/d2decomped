@@ -50,6 +50,7 @@ import os
 import random
 from pathlib import Path
 
+from unicorn import UC_HOOK_MEM_INVALID, UC_MEM_READ_UNMAPPED
 from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EIP
 
 import emu
@@ -68,6 +69,7 @@ OFF_HEAD = 0x48                  # the first line
 OFF_COUNT = 0x54                 # the line count
 OFF_COLOR = 0x14                 # a line's colour, read by one mutant as next
 OFF_NEXT = 0x1C                  # a line's next pointer
+FAULT_EIP = 0x4FB8B6             # mov ecx, [esi + 0x1c] with esi = 0
 CELLS = 5                        # cells per line
 MEM_FREE = 0x40B3C0              # SMemFree: cell, tag string, line, flag
 FREE_TAG = ".\\Src\\D2WinTextBox.cpp"
@@ -173,10 +175,19 @@ class Rig:
         self.pool = [machine.alloc(16) for _ in range(16)]
         self.events = []
         self.lines_seen = []
+        self.fault = None
+        machine.mu.hook_add(UC_HOOK_MEM_INVALID, self.on_bad)
         machine.hook(MEM_FREE, self.on_free, 2)
         machine.hook(ASSERT_LINE, self.on_line, 0)
         machine.hook(ASSERT_TEXT, lambda current: 0, 0)
         machine.hook(EXIT_THUNK, self.on_exit, 0)
+
+    def on_bad(self, mu, access, address, size, value, _user):
+        """Record the first invalid access; Emu.call wraps the UcError."""
+        if self.fault is None:
+            self.fault = (access, address, size, value,
+                          mu.reg_read(UC_X86_REG_EIP) & MASK)
+        return False
 
     def on_line(self, c):
         """The assert's line recorder; the answer feeds the next push."""
@@ -200,6 +211,7 @@ class Rig:
         machine = self.machine
         self.events = []
         self.lines_seen = []
+        self.fault = None
         if case["box"]:
             machine.w32(case["box"] + OFF_TYPE, case["kind"])
             machine.w32(case["box"] + OFF_HEAD, case["head"])
@@ -226,8 +238,14 @@ class Rig:
             return {"events": tuple(self.events) + (("assert", line),),
                     "ret": 0, "memory": self.memory(case), "fault": False}
         except RuntimeError as err:            # Emu.call wraps a null-pointer read fault
-            if not str(err).startswith("emu fault at "):
+            if self.fault is None or not str(err).startswith("emu fault at "):
                 raise
+            access, address, size, _value, eip = self.fault
+            if (access, address, size, eip) != (
+                    UC_MEM_READ_UNMAPPED, OFF_NEXT, 4, FAULT_EIP):
+                raise RuntimeError(
+                    f"unexpected emu fault at {eip:08x}: access={access} "
+                    f"address=0x{address:08x} size={size}; {err}") from None
             return {"events": tuple(self.events), "ret": 0,
                     "memory": self.memory(case), "fault": True}
         if machine.mu.reg_read(UC_X86_REG_EIP) != emu.RET_MAGIC:
