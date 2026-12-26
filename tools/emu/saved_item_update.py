@@ -19,8 +19,9 @@ a plain RET. The disassembly is 0x4c3b30..0x4c3bf1:
   answer (0x4c3b7d).
 - With err clear, `client_player` answers. A null player asserts line 0x7b3
   and exits -1; the found player's +0x60 inventory, when null, asserts line
-  0x7b6 instead (both through the 0x408090/0x408a60/0x681e09 trio, which the
-  stubbed exit lets fall back into the tail). The tail: `FUN_00628110` reads
+  0x7b6 instead (both through the 0x408090/0x408a60/0x681e09 trio, and the
+  exit does not return). The tail runs only on the nonfatal path:
+  `FUN_00628110` reads
   the unit's item flags at data +0x18 (items.md:30), pushed beside a dummy 8
   so `FUN_006287a0` - the AND of two words, RET 8 (items.md:53) - tests
   flags & 8. A zero answer clears the cursor with `FUN_0063c180(inv, 0)`.
@@ -96,6 +97,10 @@ class CaseFailure(Exception):
     pass
 
 
+class FatalExit(Exception):
+    """The exit thunk ran; its argument is the exit code."""
+
+
 def cstr_bytes(machine, addr):
     """Emu.cstr decodes latin-1; the model compares bytes."""
     return machine.cstr(addr).encode("latin-1")
@@ -124,11 +129,12 @@ def model(case, defect=None):
         line = LINE_NO_PLAYER + (1 if defect == "assert_line_wrong" else 0)
         events.append(("assert", b"", line))
         events.append(("exit", 0 if defect == "exit_code_wrong" else EXIT_CODE))
-        inv = case["phantom_inv"]       # the stubbed exit falls into the tail
-    elif not case["inv"]:
+        return events, None, CURSOR_SENTINEL
+    if not case["inv"]:
         events.append(("assert", b"", LINE_NO_INV))
         events.append(("exit", 0 if defect == "exit_code_wrong" else EXIT_CODE))
-        inv = case["phantom_inv"]
+        return events, None, CURSOR_SENTINEL
+    inv = case["inv"]
 
     events.append(("flags_of", case["unit"]))
     mask_bit = 0x2 if defect == "mask_bit_wrong" else MASK_BIT
@@ -190,10 +196,6 @@ class Rig:
         self.remove_ret = 0
         self.clear_ret = 0
 
-        self.phantom_inv = machine.alloc(0x40)
-        self.phantom = machine.alloc(0x80)
-        machine.w32(self.phantom + 0x60, self.phantom_inv)
-
         machine.hook(CLIENT_UNIT_FIND, self.find_unit, 0)
         machine.hook(ITEM_READ, self.read_bits, 7)
         machine.hook(UNIT_REMOVE, self.remove, 0)
@@ -249,8 +251,9 @@ class Rig:
         return 0
 
     def exit_process(self, m):
-        self.events.append(("exit", m.arg(0) & MASK))
-        return self.phantom
+        code = m.arg(0) & MASK
+        self.events.append(("exit", code))
+        raise FatalExit(code)
 
     def flags_read(self, m):
         self.events.append(("flags_of", m.arg(0) & MASK))
@@ -322,7 +325,6 @@ def random_case(rng):
 
 def build(machine, rig, case):
     """Resolve the knob flags into pointers; stable across mutation reruns."""
-    case["phantom_inv"] = rig.phantom_inv
     if case.get("player") is True:
         if "player_block" not in case:
             case["player_block"] = machine.alloc(0x80)
@@ -342,28 +344,41 @@ def verify(machine, rig, case, mutation=None):
     want_events, want_eax, want_global = model(case, mutation)
     machine.w32(CURSOR_GLOBAL, CURSOR_SENTINEL)
 
-    eax = machine.call(FUNC, limit=CALL_LIMIT,
-                       regs={"ecx": case["record"], "esi": ESI_KEEP,
-                             "edi": EDI_KEEP, "ebx": EBX_KEEP})
+    ended = None
+    try:
+        eax = machine.call(FUNC, limit=CALL_LIMIT,
+                           regs={"ecx": case["record"], "esi": ESI_KEEP,
+                                 "edi": EDI_KEEP, "ebx": EBX_KEEP})
+    except FatalExit as stop:
+        eax, ended = None, stop.args[0]
 
     if rig.events != want_events:
         raise CaseFailure(f"{label}: events {rig.events}, model says {want_events}")
-    if eax != want_eax:
-        raise CaseFailure(f"{label}: EAX {eax:#x}, model says {want_eax:#x}")
+    if want_eax is None:
+        if ended is None:
+            raise CaseFailure(f"{label}: the call returned, model says exit")
+        want_exit = want_events[-1][1]
+        if ended != want_exit:
+            raise CaseFailure(f"{label}: exit code {ended:#x}, model says {want_exit:#x}")
+    else:
+        if ended is not None:
+            raise CaseFailure(f"{label}: exit({ended:#x}), model returns")
+        if eax != want_eax:
+            raise CaseFailure(f"{label}: EAX {eax:#x}, model says {want_eax:#x}")
+        for reg, keep in ((UC_X86_REG_ESI, ESI_KEEP), (UC_X86_REG_EDI, EDI_KEEP),
+                          (UC_X86_REG_EBX, EBX_KEEP)):
+            got = machine.mu.reg_read(reg)
+            if got != keep:
+                raise CaseFailure(f"{label}: kept {keep:#x} shows {got:#x}")
+        if machine.mu.reg_read(UC_X86_REG_EIP) != emu.RET_MAGIC:
+            raise CaseFailure(f"{label}: the call did not return")
+        sp = machine.mu.reg_read(UC_X86_REG_ESP)
+        if sp != EXIT_ESP:
+            raise CaseFailure(f"{label}: ESP {sp:#x}, plain RET wants {EXIT_ESP:#x}")
     got = machine.r32(CURSOR_GLOBAL)
     if got != want_global:
         raise CaseFailure(
             f"{label}: cursor global {got:#x}, model says {want_global:#x}")
-    for reg, keep in ((UC_X86_REG_ESI, ESI_KEEP), (UC_X86_REG_EDI, EDI_KEEP),
-                      (UC_X86_REG_EBX, EBX_KEEP)):
-        got = machine.mu.reg_read(reg)
-        if got != keep:
-            raise CaseFailure(f"{label}: kept {keep:#x} shows {got:#x}")
-    if machine.mu.reg_read(UC_X86_REG_EIP) != emu.RET_MAGIC:
-        raise CaseFailure(f"{label}: the call did not return")
-    sp = machine.mu.reg_read(UC_X86_REG_ESP)
-    if sp != EXIT_ESP:
-        raise CaseFailure(f"{label}: ESP {sp:#x}, plain RET wants {EXIT_ESP:#x}")
 
 
 CLAIMS = (

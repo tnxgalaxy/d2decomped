@@ -8,7 +8,7 @@ EAX 0xFFFFFF00 (the -1 with AL cleared) and no other call runs. Otherwise
 Module32FirstW (0x6b15ae) fills the 0x428-byte entry on the frame — its size
 word is rewritten before every First/Next call — and while it answers nonzero
 each listed module goes to FUN_00404ab0 (the list in EDI, the wide name at
-entry +0x18, a length of -1, ECX the word at entry +4) until that returns 0;
+entry +0x20, a length of -1, ECX the word at entry +0x14) until that returns 0;
 then Module32NextW (0x6b15b4), and the loop repeats while it answers nonzero.
 The snapshot then goes to the CloseHandle import slot at 0x6cc134, AL is set
 to 1 — over whatever the close answered, so its upper bits show — and the

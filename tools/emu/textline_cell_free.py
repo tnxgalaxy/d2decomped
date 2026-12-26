@@ -34,8 +34,9 @@ tag string and words and pops two, as chatdlg_list_free_all.py does. The lines
 carry no colour here, so the walk_uses_color_field mutant reads zeros. Fixed
 cases cover index 0, a middle index with a mixed row, the last index with five
 cells, a negative index, one equal to the count and above it, another kind, a
-null box, an empty list at index 0, above it and below it, and an all-null
-row; random cases vary every planted value. Every mutant is caught by a fixed
+null box, an empty list at index 0 and below it, a positive index with count 1
+that reads through the null pointer, and an all-null row; random cases vary
+every planted value. Every mutant is caught by a fixed
 case, so `--count 1` proves the same as the full run. The mutants:
 bound_unsigned, type_check_dropped, line_gate_dropped, free_skipped,
 cell_zero_skipped, three_cells_only, free_line_off_one, walk_uses_color_field,
@@ -105,6 +106,7 @@ def plan(box, lines, cells, index, kind, count=None):
 
 def fixed_cases(box, lines, pool):
     """The covering configurations; see the module docstring."""
+    lines = lines[:4]
     l0, l1, l2, l3 = lines[:4]
     blank = {line: [None] * CELLS for line in lines}
     return [
@@ -136,8 +138,8 @@ def fixed_cases(box, lines, pool):
         plan(0, lines, blank, 1, KIND),
         # an empty list at index 0 takes the empty-list assert
         plan(box, [], {}, 0, KIND),
-        # an empty list above zero reads through the null pointer
-        plan(box, [], {}, 1, KIND),
+        # an empty list with count 1 and a positive index reads through the null pointer
+        plan(box, [], {}, 1, KIND, count=1),
         # a negative index on an empty list takes the same assert
         plan(box, [], {}, -2, KIND),
         # a row whose cells are all null frees nothing
@@ -223,7 +225,9 @@ class Rig:
             line = self.lines_seen[-1] if self.lines_seen else -1
             return {"events": tuple(self.events) + (("assert", line),),
                     "ret": 0, "memory": self.memory(case), "fault": False}
-        except emu.UcError:                     # a null-pointer read faults
+        except RuntimeError as err:            # Emu.call wraps a null-pointer read fault
+            if not str(err).startswith("emu fault at "):
+                raise
             return {"events": tuple(self.events), "ret": 0,
                     "memory": self.memory(case), "fault": True}
         if machine.mu.reg_read(UC_X86_REG_EIP) != emu.RET_MAGIC:

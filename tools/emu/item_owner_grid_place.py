@@ -22,8 +22,8 @@ item. The assert trio (FUN_00408090, FUN_00408a60, the exit at FUN_00681e09)
 ends a run with the FatalStop marker instead of returning. Every callee is
 hooked and answers from this script -- checked against game.exe only; the
 real header parse, unit table and inventory stay out of scope. The header
-buffer travels in EAX to FUN_004c0ff0 and stays a frame local elsewhere, so
-events name their contents, never that pointer.
+buffer travels in EAX to FUN_004c0ff0 and is validated there against the
+bytes written by FUN_0062e410; EBX is recorded as the packet record.
 """
 
 import argparse
@@ -33,7 +33,8 @@ import random
 import struct
 from pathlib import Path
 
-from unicorn.x86_const import (UC_X86_REG_ECX, UC_X86_REG_EDX, UC_X86_REG_EDI,
+from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX,
+                               UC_X86_REG_EDX, UC_X86_REG_EDI,
                                UC_X86_REG_ESI, UC_X86_REG_ESP, UC_X86_REG_EIP)
 
 import emu
@@ -127,6 +128,7 @@ class Case:
         self.player_inv = player_inv        # [player+0x60]; zero takes the fatal at 0xb3a
         self.cursor_value = cursor_value    # what FUN_0063c1e0 answers
         self.record = 0
+        self.header_addr = 0
         self.owner = 0
         self.existing = 0
         self.constructed = 0
@@ -186,6 +188,7 @@ class Rig:
         data, size, _zero, out = self.args(machine, 4)
         self.events.append(("parse_header", data, size))
         machine.mu.mem_write(out, self.case.header)
+        self.case.header_addr = out & 0xFFFFFFFF
         return 0
 
     def on_find(self, machine):
@@ -200,7 +203,11 @@ class Rig:
     def on_construct(self, machine):
         ecx = machine.mu.reg_read(UC_X86_REG_ECX)
         edx = machine.mu.reg_read(UC_X86_REG_EDX)
-        self.events.append(("construct", ecx, edx, *self.args(machine, 3)))
+        eax = machine.mu.reg_read(UC_X86_REG_EAX)
+        ebx = machine.mu.reg_read(UC_X86_REG_EBX)
+        if eax != self.case.header_addr or machine.read(eax, HEADER_SIZE) != self.case.header:
+            raise CaseFailure(f"construct EAX {eax:#x} does not hold the parsed header")
+        self.events.append(("construct", ecx, edx, ebx, *self.args(machine, 3)))
         return self.case.constructed if self.case.has_constructed else 0
 
     def on_set_loc(self, machine):
@@ -293,7 +300,7 @@ def plan(case, mutation=None):
     existing = case.existing if (case.has_existing and mutation != "existing_ignored") else 0
 
     if existing == 0:                                # no such unit yet: build it from the header
-        events.append(("construct", case.item_id, 4, 0, 0, 0))
+        events.append(("construct", case.item_id, 4, case.record, 0, 0, 0))
         item = case.constructed if case.has_constructed else 0
     else:                                            # or re-place the one that exists
         item = existing

@@ -34,7 +34,8 @@ Flow from the disassembly (0x4c20b0..0x4c214e):
 
 Every callee is replaced and records its call: the stack words at each hook
 plus the register inputs (ECX/EDX on the fastcalls, EAX into the item
-constructor, ECX into the cursor store). machine.call pushes RET_MAGIC and
+constructor, EBX the packet record into that constructor, ECX into the cursor
+store). machine.call pushes RET_MAGIC and
 clears EBP, so the frame sits at a fixed place on every run and the buffer
 address is a known constant; the observables are that event list, the final
 EAX, ESP and EIP, and the untouched record and player blocks. Ten mutants -
@@ -50,8 +51,8 @@ import hashlib
 import random
 from pathlib import Path
 
-from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX,
-                               UC_X86_REG_EIP, UC_X86_REG_ESP)
+from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX,
+                               UC_X86_REG_EDX, UC_X86_REG_EIP, UC_X86_REG_ESP)
 
 import emu
 
@@ -142,6 +143,7 @@ class Rig:
 
     def create(self, machine):
         self.events.append(("create", machine.mu.reg_read(UC_X86_REG_EAX),
+                            machine.mu.reg_read(UC_X86_REG_EBX),
                             machine.arg(0), machine.arg(1), machine.arg(2)))
         return self.case["item"] & MASK
 
@@ -195,7 +197,7 @@ def parse(case, ctx, mutation=None):
     if case["find"] or mutation == "remove_gate_inverted":
         events.append(("remove", unit_id, remove_type))
     create_words = (0, 1, 0) if mutation == "create_word_set" else (0, 0, 0)
-    events.append(("create", BUFFER, *create_words))
+    events.append(("create", BUFFER, ctx["rec"], *create_words))
     inventory = case["inventory"] & MASK
     if inventory == 0 and mutation != "inv_null_test_inverted":
         line = LINE_PLAYER_NULL if mutation == "line_constants_swapped" else LINE_INVENTORY_NULL

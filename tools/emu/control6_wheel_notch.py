@@ -80,6 +80,12 @@ MUTATIONS = ("type_check_removed", "live_word_test_dropped",
 OBSERVABLES = ("events", "ret", "depth", "control")
 
 
+class ExitThunk(Exception):
+    """The exit thunk ran; its argument is the assertion line recorded before it."""
+
+
+
+
 def s32(value):
     value &= MASK
     return value - 0x1_0000_0000 if value >= 0x8000_0000 else value
@@ -252,14 +258,19 @@ class Rig:
 
     def on_exit(self, c):
         """The exit thunk: it does not return, so raise with the recorded line."""
-        raise SystemExit(f"emu: exit thunk with line "
-                         f"{self.lines[-1] if self.lines else -1:#x}")
+        raise ExitThunk(self.lines[-1] if self.lines else None)
 
     def on_callback(self, c):
         """The +0x34 stub: log the record's first word and the depth."""
         record = c.arg(0) & MASK
         self.events.append(("callback", c.r32(record), c.r32(DEPTH_GLOBAL)))
         return 0
+
+    def control_words(self, case):
+        """Read the control window back from emulated memory."""
+        raw = self.machine.read(case["control_addr"], CONTROL_WORDS)
+        return tuple(int.from_bytes(raw[i:i + 4], "little")
+                     for i in range(0, CONTROL_WORDS, 4))
 
     def setup(self, case):
         """Write the control image and seed the globals."""
@@ -279,17 +290,18 @@ class Rig:
         try:
             eax = machine.call(FUNC, ecx=case["control_addr"],
                                edx=case["notches"], limit=CALL_LIMIT)
-        except SystemExit as err:
-            if "exit thunk" not in str(err):
-                raise
-            return {"events": tuple(self.events) + (("assert", LINE_TYPE),),
+        except ExitThunk as err:
+            line = err.args[0]
+            if line is None:
+                raise RuntimeError("exit thunk without an assertion line") from None
+            return {"events": tuple(self.events) + (("assert", line),),
                     "ret": 0, "depth": machine.r32(DEPTH_GLOBAL),
-                    "control": control_image(case)}
+                    "control": self.control_words(case)}
         if machine.mu.reg_read(UC_X86_REG_EIP) != emu.RET_MAGIC:
             raise RuntimeError("did not return")
         return {"events": tuple(self.events), "ret": eax & MASK,
                 "depth": machine.r32(DEPTH_GLOBAL),
-                "control": control_image(case)}
+                "control": self.control_words(case)}
 
 
 def check(rig, seed, count, mutation=None):

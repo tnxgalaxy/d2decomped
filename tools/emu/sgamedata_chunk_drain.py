@@ -80,11 +80,14 @@ def m32(value):
 class Case:
     """One run: how many chunks and which of their records carry links."""
 
-    def __init__(self, n_chunks=1, record_counts=(0,), plant_links=True):
+    def __init__(self, n_chunks=1, record_counts=(0,), plant_links=True,
+                 stride_bait=False):
         self.n_chunks = n_chunks
         self.record_counts = (list(record_counts) + [0] * n_chunks)[:n_chunks]
         self.plant_links = plant_links
+        self.stride_bait = stride_bait
         self.link_targets = []
+        self.bait_records = []
 
     def build(self, machine, rig):
         """The real constructor and chunk maker, then the planted record arrays."""
@@ -120,6 +123,16 @@ class Case:
                     machine.w32(record + cell_off, m32(~target_cell))
                     machine.w32(scratch + 4, m32(target_cell ^ 0x5A5A5A5A))
                     self.link_targets.append(m32(target_cell))
+        if self.stride_bait:
+            record = self.records[0][1]
+            scratch = machine.alloc(8)
+            machine.mu.mem_write(scratch, b"\0" * 8)
+            machine.w32(scratch + 4, 4)
+            machine.w32(record + 4, 0)
+            machine.w32(record + 8, scratch)
+            machine.w32(record + 0xC, 0)
+            machine.w32(record + 0x10, 0)
+            self.bait_records.append(scratch)
 
 
 class Rig:
@@ -166,6 +179,10 @@ def seed_words(machine, case):
                     seeds[scratch + 4] = machine.r32(scratch + 4)
     for target in case.link_targets:
         seeds[target] = machine.r32(target)
+    for record in case.bait_records:
+        seeds[record] = machine.r32(record)
+        for offset in (4, 8, 0xC, 0x10):
+            seeds[record + offset] = machine.r32(record + offset)
     return seeds
 
 
@@ -318,6 +335,7 @@ def fixed_cases():
         Case(n_chunks=1, record_counts=(0,)),              # one bare chunk
         Case(n_chunks=2, record_counts=(2, 0)),            # records with links in between
         Case(n_chunks=3, record_counts=(0, 0, 0)),         # three chunks, LIFO order
+        Case(n_chunks=1, record_counts=(2,), stride_bait=True),  # wrong-stride bait
     ]
 
 
@@ -370,13 +388,19 @@ def main():
     if args.mutation_check:
         for claim in CLAIMS:
             caught = None
+            incomplete = None
             for index, case in enumerate(cases):
                 try:
                     verify(machine, rig, case, claim)
-                except (CaseFailure, RuntimeError, SeedMiss) as exc:
+                except CaseFailure as exc:
                     caught = f"case {index}: {exc}"
                     break
+                except (RuntimeError, SeedMiss) as exc:
+                    if incomplete is None:
+                        incomplete = f"case {index}: {exc}"
             if caught is None:
+                if incomplete is not None:
+                    raise SystemExit(f"INCOMPLETE FUN_{FUNC:08x}.{claim}: {incomplete}")
                 raise SystemExit(f"UNCATCHED FUN_{FUNC:08x}.{claim}")
             print(f"caught FUN_{FUNC:08x}.{claim} — {caught}"[:190])
         print("mutants ok")

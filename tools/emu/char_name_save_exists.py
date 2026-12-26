@@ -26,7 +26,8 @@ taken"). No arguments, plain RET; its only caller is FUN_004365b0 at
 
 The oracle hooks all six callees: the folder hook writes the case's folder,
 the editbox hook returns a wide copy of the case's name from a fixed scratch
-address, the narrow hook applies its capacity to it, the sprintf hooks
+address, the narrow hook converts the wide string at EDX and applies its
+capacity, the sprintf hooks
 compose their results themselves and the open hook answers the case's handle.
 The observables are the call trace with every argument, the four frame
 buffers read back after the call (folder, narrowed name, the "%s" copy and
@@ -140,10 +141,17 @@ class Rig:
 
     def narrow(self, machine):
         dest = machine.mu.reg_read(UC_X86_REG_ECX)
+        source = machine.mu.reg_read(UC_X86_REG_EDX)
         capacity = machine.arg(0) & MASK
-        text = self.name.encode("latin-1")[:max(capacity - 1, 0)]
+        raw = bytearray()
+        for index in range(0x1000 // 2):
+            unit = machine.read(source + 2 * index, 2)
+            if unit == b"\x00\x00":
+                break
+            raw += unit
+        text = bytes(raw).decode("utf-16-le").encode("latin-1")[:max(capacity - 1, 0)]
         machine.mu.mem_write(dest, text + b"\x00")
-        self.events.append(("narrow", dest, capacity))
+        self.events.append(("narrow", dest, capacity, source))
         return 0
 
     def sprintf(self, machine):
@@ -167,7 +175,7 @@ class Rig:
         return 0
 
 
-def model(case, defect=None):
+def model(case, defect=None, source=None):
     """The events and the final EAX; a claim bends this prediction."""
     name = case["name"]
     cap = NARROW_CAP
@@ -178,7 +186,7 @@ def model(case, defect=None):
     events = [("save_path", FOLDER_BUF,
                0x100 if defect == "save_path_size_wrong" else 0x400),
               ("editbox", BOX_SENT),
-              ("narrow", NAME_BUF, cap)]
+              ("narrow", NAME_BUF, cap, source)]
     copy_name = name[:max(NARROW_CAP - 1, 0)]
     if defect != "path_overwrites_part":
         events.append(("sprintf", PART_BUF, copy_name))
@@ -237,7 +245,7 @@ def verify(machine, rig, case, mutation=None):
     rig.name = case["name"]
     rig.handle = case["handle"] & MASK
     label = describe(case) + (f" [{mutation}]" if mutation else "")
-    want_events, want_eax = model(case, mutation)
+    want_events, want_eax = model(case, mutation, rig.scratch)
 
     eax = machine.call(FUNC, regs={"esi": ESI_KEEP, "edi": EDI_KEEP},
                        limit=CALL_LIMIT)
