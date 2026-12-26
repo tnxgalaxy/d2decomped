@@ -63,7 +63,8 @@ the observables are the returned record (mapped back to its index, -1 for
 none) and the strlen log.
 
 The fixed cases cover a null start, both bound equalities (length == minimum,
-length == r), longest-beats-later in one order, two equal matches, case
+length == r), longest-beats-later in one order, two equal matches (the
+first is kept), case
 routing by flag bit 0x100 and by another bit 0x200, a wrong length field at
 +0x24, walking the +0 link instead of +4, no match with a non-null start, and
 a text longer than every name. Every mutant is caught by a fixed case, so
@@ -158,7 +159,12 @@ class Rig:
         expected = emu.STACK + emu.STACK_SIZE - 0x1000       # its RET 4 drops the word
         if esp != expected:
             raise RuntimeError(f"FUN_{FUNC:08x} left ESP at 0x{esp:08x}")
-        return self.index_of.get(answer, -1)
+        answer &= 0xFFFFFFFF
+        if answer == 0:
+            return -1
+        if answer in self.index_of:
+            return self.index_of[answer]
+        raise RuntimeError(f"FUN_{FUNC:08x} returned unknown address 0x{answer:08x}")
 
     def observe(self):
         return {"answer": self.answer, "lens": list(self.lens)}
@@ -228,8 +234,9 @@ def model(case, mutation=None):
         if floor < key <= upper and equal(rec):
             if mutation != "longest_not_enforced":
                 floor = key                     # the reload at 0x6c4339 makes later
-                                                # matches need a length of at least
-                                                # this one (the JLE at 0x6c4305)
+                                                # matches need a strictly longer name
+                                                # (JLE skips equal keys at 0x6c4305),
+                                                # so the first equal-length one stays
             result = walker
             if mutation == "first_match_wins":
                 break
@@ -250,7 +257,7 @@ def fixed_cases():
                                                                   # the reload skips it
     cases.append(chain({"text": "abc", "min": 0},                 # two matches of the
                        [record("ab", flags=CASE_FLAG),            # same length: the
-                        record("ab", flags=CASE_FLAG)]))          # later one wins
+                        record("ab", flags=CASE_FLAG)]))          # earlier one wins
     cases.append(chain({"text": "mode", "min": 0}, [record("Mode")]))           # insens.
     cases.append(chain({"text": "mode", "min": 0},                                  # sens.
                        [record("Mode", flags=CASE_FLAG)]))                          # misses

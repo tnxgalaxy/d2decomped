@@ -39,8 +39,9 @@ takes the id behind [unit+0xc] (-1 for a null unit), scans the same list for
 the first node with that id and takes that node's owner word (or -1 when none
 matches), then requires client_player() to answer non-null with [+0xc] != -1
 (the fatal pair at line 0x225 otherwise), answering 1 when no node matched or
-otherwise fast-calling FUN_004dc440(owner, 8) (hostile_player_search.py runs
-that helper elsewhere). The four gfx accessors are the null-checked tail jumps
+otherwise fast-calling FUN_004dc440 with ECX=owner, EDX=the player owner
+word at [player+0xc] and stack word 8 (hostile_player_search.py runs that
+helper elsewhere). The four gfx accessors are the null-checked tail jumps
 units.md:251 lists among the plumbing d2d replaces, so they are hooked here
 with their answers scripted, as are client_unit_find, client_player and
 FUN_004dc440; every hook logs its arguments. Each case re-plants the list head
@@ -54,7 +55,7 @@ units and answers. Every mutant is caught by a fixed case, so `--count 1`
 proves the same as the full run. The mutants: class_gate_wide, owner_filter_skipped,
 find_type_wrong, flag_inverted, set38_condition_inverted, get_order_swapped,
 utrans_target_plus_8, hostile_skipped_when_found, not_found_returns_zero,
-first_node_only.
+first_node_only, hostile_edx_wrong.
 
 Re-check: Ghidra headless `Disasm 0x479230 0x4792b4`, `XrefsTo 0x479230`,
 `Disasm 0x4791b0 0x479230`.
@@ -88,7 +89,7 @@ CALL_LIMIT = 40000
 MUTATIONS = ("class_gate_wide", "owner_filter_skipped", "find_type_wrong",
              "flag_inverted", "set38_condition_inverted", "get_order_swapped",
              "utrans_target_plus_8", "hostile_skipped_when_found",
-             "not_found_returns_zero", "first_node_only")
+             "not_found_returns_zero", "first_node_only", "hostile_edx_wrong")
 
 OBSERVABLES = ("events",)
 
@@ -153,8 +154,9 @@ class Rig:
     def on_hostile(self, c):
         """FUN_004dc440(id, word): logs both words and answers the script."""
         pet_id = c.mu.reg_read(UC_X86_REG_ECX) & MASK
+        edx_id = c.mu.reg_read(UC_X86_REG_EDX) & MASK
         word = c.arg(0) & MASK
-        self.events.append(("hostile", pet_id, word))
+        self.events.append(("hostile", pet_id, edx_id, word))
         return self.hostile_ret
 
     def setup(self, case):
@@ -244,7 +246,10 @@ def model(case, mutation=None):
         found = next((other for other in nodes if (other["id"] & MASK) == target), None)
         owner_word = -1 if found is None else (found["owner"] & MASK)
         if owner_word != -1 and mutation != "hostile_skipped_when_found":
-            events.append(("hostile", owner_word, 8))
+            player_owner = case.get("player_owner", 0x11) & MASK
+            hostile_edx = ((player_owner + 1) & MASK
+                           if mutation == "hostile_edx_wrong" else player_owner)
+            events.append(("hostile", owner_word, hostile_edx, 8))
         if mutation != "get_order_swapped":
             events.append(get34_step)
 

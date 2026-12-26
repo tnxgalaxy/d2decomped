@@ -17,16 +17,16 @@ FUN_0051e3d0 is fastcall: ECX a source string, EDX a word (97 bytes,
 2. The send FUN_0051c5c0 runs with packet id 0x33 in CL, ECX and EDX the
    pair address, and a stack length of copy_ret + 9 (LEA [ebp+eax-0x107]
    minus LEA [ebp-0x110] at 0x51e40b..0x51e412).
-3. The cookie helper FUN_00681a48 runs last and its result is the EAX of
-   the function.
+3. EAX is set to 1 and the cookie helper FUN_00681a48 runs last, preserving
+   EAX; the function returns 1.
 
 ## The oracle
 
-Each case plants a source string, an incoming EDX word and seeds the two
-answers; the copy, send and cookie calls are hooked to record and answer
+Each case plants a source string, an incoming EDX word and seeds the copy
+answer; the copy, send and cookie calls are hooked to record their arguments
 (the copy writes the truncated body plus NUL, so the send hook reads the
-packet payload back out of the struct). The observations are EAX and the
-recorded calls. Mutants `copy_size_is_0x105`, `send_id_is_0x34`,
+packet payload back out of the struct; the cookie hook preserves EAX). The
+observations are EAX and the recorded calls. Mutants `copy_size_is_0x105`, `send_id_is_0x34`,
 `length_formula_plus_one`, `pair_word_zeroed`, `pair_second_word_is_one`
 and `tail_returns_one_without_helper` plant model faults; each is caught
 at the default count and at `--count 1`.
@@ -37,7 +37,7 @@ import os
 import random
 from pathlib import Path
 
-from unicorn.x86_const import UC_X86_REG_ECX, UC_X86_REG_EDX
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX, UC_X86_REG_EDX
 
 import emu
 
@@ -46,7 +46,7 @@ ADDR = 0x51E3D0
 NAME = "send_id33_record"
 COPY = 0x4135D0                  # bounded copy (dst, src, size), nstack 3
 SEND = 0x51C5C0                  # bnet send: id in CL, pair in ECX/EDX, length on the stack
-SEAL = 0x681A48                  # cookie helper; its result is the function's EAX
+SEAL = 0x681A48                  # cookie helper; preserves EAX
 COPY_SIZE = 0x104
 LENGTH_ADDS = 9                  # copy_ret + 9 is the send length (ebp+eax-0x107 vs ebp-0x110)
 LIMIT = 20000
@@ -75,7 +75,6 @@ class Rig:
         self.calls = []
         self.source = machine.alloc(0x300)
         self.copy_ret = 0
-        self.final = 0
 
         def on_copy(e):
             size = e.arg(2) & 0xFFFFFFFF
@@ -95,18 +94,17 @@ class Rig:
 
         def on_seal(e):
             self.calls.append(("seal",))
-            return self.final & 0xFFFFFFFF
+            return e.mu.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
 
         machine.hook(COPY, on_copy, 3)
         machine.hook(SEND, on_send, 1)
         machine.hook(SEAL, on_seal, 0)
 
     def run(self, case):
-        (text, word, copy_ret, final) = case
+        (text, word, copy_ret) = case
         machine = self.machine
         self.calls = []
         self.copy_ret = copy_ret & 0xFFFFFFFF
-        self.final = final & 0xFFFFFFFF
         raw = text.encode()
         machine.mu.mem_write(self.source, raw + b"\x00")
         result = machine.call(ADDR, ecx=self.source, edx=word, limit=LIMIT)
@@ -115,7 +113,7 @@ class Rig:
 
 def model(rig, case, mutation=None):
     """What FUN_0051e3d0 should leave: EAX and the recorded calls."""
-    (text, word, copy_ret, final) = case
+    (text, word, copy_ret) = case
     size = 0x105 if mutation == "copy_size_is_0x105" else COPY_SIZE
     body = text.encode()[:max(size - 1, 0)].decode("latin-1")
     ident = 0x34 if mutation == "send_id_is_0x34" else 0x33
@@ -127,21 +125,19 @@ def model(rig, case, mutation=None):
     length = ((copy_ret + LENGTH_ADDS)
               + (1 if mutation == "length_formula_plus_one" else 0)) & 0xFFFFFFFF
     calls = [("copy", body, size), ("send", ident, pair0, pair1, length, body)]
-    eax = final & 0xFFFFFFFF
+    eax = 1
     if mutation != "tail_returns_one_without_helper":
         calls.append(("seal",))
-    else:
-        eax = 1
     return {"eax": eax, "calls": tuple(calls)}
 
 
 def fixed_cases():
-    """(the planted source string, the EDX word, the copy answer, the helper result)."""
+    """(the planted source string, the EDX word, the copy answer)."""
     return [
-        ("HELLO", 0x1234_5678, 0x0120, 0x0000_0001),   # short: the pair survives below it
-        ("", 0xDEAD_BEEF, 0x00F8, 0x0000_0007),        # empty source: one NUL at offset 0
-        ("L" * 0x120, 0xABCD_0000, 0x0200, 0xFFFF_FFFF),  # long: cut at 0x103 bytes
-        ("X" * 0xF7, 0x0000_0000, 0x00F7, 0x0000_0002),   # no cut needed, zero word kept
+        ("HELLO", 0x1234_5678, 0x0120),        # short: the pair survives below it
+        ("", 0xDEAD_BEEF, 0x00F8),             # empty source: one NUL at offset 0
+        ("L" * 0x120, 0xABCD_0000, 0x0200),    # long: cut at 0x103 bytes
+        ("X" * 0xF7, 0x0000_0000, 0x00F7),     # no cut needed, zero word kept
     ]
 
 
@@ -149,7 +145,7 @@ def random_case(rng):
     alphabet = "abcXYZ .-"
     length = rng.choice((0, rng.randrange(1, 0xF8), rng.randrange(0xF0, 0x141)))
     text = "".join(rng.choice(alphabet) for _ in range(length))
-    return (text, rng.getrandbits(32), rng.getrandbits(32), rng.getrandbits(8))
+    return (text, rng.getrandbits(32), rng.getrandbits(32))
 
 
 def check(rig, seed, count, mutation=None):

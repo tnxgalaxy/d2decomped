@@ -19,18 +19,18 @@ Measured body:
    result returns through the cookie helper with AL cleared. The cases take
    the non-zero exit, the one an invalid source would need under the import
    layer.
-3. The cookie helper FUN_00681a48 runs on both exits and its answer is the
-   EAX of the function (the folder step's own return does not survive).
+3. The cookie helper FUN_00681a48 runs on both exits and preserves EAX: the
+   nonzero path returns the folder step's result (1 in the hooked step), the
+   zero path clears AL and returns 0.
 
 ## The oracle
 
-Each case plants a path and seeds the helper answer; the folder step and
-the helper are hooked to record and answer, and the folder hook reads the
-wide buffer back so the conversion itself is observed. The observations are
-EAX and the recorded calls. Mutants `folder_step_skipped`, `eax_is_zero`,
-`buffer_offset_one_unit`, `text_is_utf8_decoded`, `return_is_step_result`
-and `nul_in_source_is_copied` plant model faults; each is caught at the
-default count and at `--count 1`.
+Each case plants a path; the folder step and the helper are hooked to record
+and answer, and the folder hook reads the wide buffer back so the conversion
+itself is observed. The cookie hook preserves EAX. The observations are EAX
+and the recorded calls. Mutants `folder_step_skipped`, `eax_is_zero`,
+`buffer_offset_one_unit`, `text_is_utf8_decoded` and `nul_in_source_is_copied`
+plant model faults; each is caught at the default count and at `--count 1`.
 """
 import argparse
 import hashlib
@@ -38,7 +38,7 @@ import os
 import random
 from pathlib import Path
 
-from unicorn.x86_const import UC_X86_REG_ECX
+from unicorn.x86_const import UC_X86_REG_EAX, UC_X86_REG_ECX
 
 import emu
 
@@ -46,7 +46,7 @@ GAME_SHA256 = "631066c1649c4ea9ffe48bf97e24c00bca1f7a6759c21150f1a79982589adaaf"
 ADDR = 0x4045F0
 NAME = "report_folder_make"
 STEP = 0x404560                  # the folder step, thiscall with ECX the wide buffer
-SEAL = 0x681A48                  # cookie helper; its answer is the function's EAX
+SEAL = 0x681A48                  # cookie helper; preserves EAX
 WIDE_UNITS = 0x104               # room for the converted path at ebp-0x20c
 LIMIT = 20000
 STOCK = ("55" "8b ec" "81 ec 0c 02 00 00" "a1 e0 9d 74 00" "33 c5" "89 45 fc"
@@ -74,7 +74,6 @@ class Rig:
         stock_bytes(machine)
         self.calls = []
         self.source = machine.alloc(0x300)
-        self.final = 0
 
         def on_step(e):
             buffer = e.mu.reg_read(UC_X86_REG_ECX)
@@ -89,16 +88,15 @@ class Rig:
 
         def on_seal(e):
             self.calls.append(("seal",))
-            return self.final & 0xFFFFFFFF
+            return e.mu.reg_read(UC_X86_REG_EAX) & 0xFFFFFFFF
 
         machine.hook(STEP, on_step, 0)
         machine.hook(SEAL, on_seal, 0)
 
     def run(self, case):
-        (path, final) = case
+        path = case
         machine = self.machine
         self.calls = []
-        self.final = final & 0xFFFFFFFF
         machine.mu.mem_write(self.source, path + b"\x00")
         result = machine.call(ADDR, self.source, limit=LIMIT)
         return {"eax": result & 0xFFFFFFFF, "calls": tuple(self.calls)}
@@ -111,7 +109,7 @@ def converted(path):
 
 def model(rig, case, mutation=None):
     """What FUN_004045f0 should leave: EAX and the recorded calls."""
-    (path, final) = case
+    path = case
     text = converted(path)
     if mutation == "text_is_utf8_decoded":
         text = path.decode("utf-8")
@@ -122,29 +120,27 @@ def model(rig, case, mutation=None):
     calls = []
     if mutation != "folder_step_skipped":
         calls.append(("folder", text))
-    eax = final & 0xFFFFFFFF
+    eax = 1
     if mutation == "eax_is_zero":
         eax = 0
-    if mutation == "return_is_step_result":
-        eax = 1
     calls.append(("seal",))
     return {"eax": eax, "calls": tuple(calls)}
 
 
 def fixed_cases():
-    """(the planted path bytes, the helper answer)."""
+    """The planted path bytes."""
     return [
-        (b"BlizzardError", 0x0000_0011),         # a plain relative folder name
-        (b"A" * 0x103, 0x0000_0022),             # the longest path the buffer holds
-        (b"\xc3\xa9name", 0x0000_0033),          # UTF-8 bytes read as Latin-1 units
-        (b"AB\x00CD", 0x0000_0044),              # an embedded NUL ends the copy
+        b"BlizzardError",         # a plain relative folder name
+        b"A" * 0x103,             # the longest path the buffer holds
+        b"\xc3\xa9name",          # UTF-8 bytes read as Latin-1 units
+        b"AB\x00CD",              # an embedded NUL ends the copy
     ]
 
 
 def random_case(rng):
     length = rng.choice((0, rng.randrange(1, 0x40), rng.randrange(0x40, 0x104)))
     path = bytes(rng.randrange(1, 0x100) for _ in range(length))
-    return (path, rng.randrange(2, 1 << 31))
+    return path
 
 
 def check(rig, seed, count, mutation=None):
@@ -164,8 +160,7 @@ def check(rig, seed, count, mutation=None):
 
 
 MUTATIONS = ("folder_step_skipped", "eax_is_zero", "buffer_offset_one_unit",
-             "text_is_utf8_decoded", "return_is_step_result",
-             "nul_in_source_is_copied")
+             "text_is_utf8_decoded", "nul_in_source_is_copied")
 
 
 def main():

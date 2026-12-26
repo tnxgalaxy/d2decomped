@@ -119,9 +119,10 @@ class Rig:
         machine.w32(self.popup, type_word & 0xFFFFFFFF)
         machine.w32(self.popup + FLAGS_WORD, flags & 0xFFFFFFFF)
         machine.w32(self.popup + ROW_WORD, row & 0xFFFFFFFF)
-        if row >= 0:
-            machine.w32(self.popup + CALLBACK_BASE + row * ROW_STRIDE,
-                        self.callback_addr if cb_set else 0)
+        # Plant the row -1 slot too (0xC4 - 0x84 = 0x40), so the row guard is
+        # observable independently of the null-callback guard.
+        machine.w32(self.popup + CALLBACK_BASE + row * ROW_STRIDE,
+                    self.callback_addr if cb_set else 0)
         machine.w32(POPUP_GLOBAL, self.popup)
         marker = 0xC0DE_0000 + (type_word & 0xFF)
         try:

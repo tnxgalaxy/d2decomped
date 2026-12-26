@@ -86,7 +86,8 @@ CELLS = range(6)
 X_JUNK = {i: 0x1000 + i for i in CELLS}
 Y_JUNK = {i: 0x2000 + i for i in CELLS}
 H_JUNK = {i: 0x3000 + i for i in CELLS}
-STATE_JUNK = 0xA5A5_0000         # bytes 1..3 of the panel-first word's neighbours
+STATE_JUNK = bytes((0x00, 0xA5, 0xA5, 0xA5))  # bytes at +1..+4 before the store
+STATE_CANARY = 0x5A                             # untouched byte at +5
 
 CALL_LIMIT = 20000
 
@@ -154,7 +155,9 @@ class Rig:
             machine.w32(X_TABLE + 4 * index, X_JUNK[index])
             machine.w32(Y_TABLE + 4 * index, Y_JUNK[index])
             machine.w32(HANDLE_TABLE + 4 * index, H_JUNK[index])
-        machine.w32(STATE_WORD, (case.get("count0", 0) & 0xFF) | STATE_JUNK)
+        initial = (bytes((case.get("count0", 0) & 0xFF,)) + STATE_JUNK
+                   + bytes((STATE_CANARY,)))
+        machine.mu.mem_write(STATE_WORD, initial)
         self.handle_value = case.get("handle", 0) & MASK
 
     def run(self, case):
@@ -212,18 +215,14 @@ def model(case, mutation=None):
     # the state word: the count byte, then the panel-first dword at +1
     final_count = count0 if mutation == "count_not_incremented" else (count0 + 1) & 0xFF
     if mutation == "panel_flag_not_stored":
-        flag_bytes = bytes(((STATE_JUNK >> 8) & 0xFF, (STATE_JUNK >> 16) & 0xFF,
-                            (STATE_JUNK >> 24) & 0xFF))
+        flag_bytes = STATE_JUNK
     elif mutation == "flag_from_direction_word":
-        word = case.get("direction", 0) & MASK
-        flag_bytes = bytes((word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF))
+        flag_bytes = (case.get("direction", 0) & MASK).to_bytes(4, "little")
     else:
-        word = case.get("panel_first", 0) & MASK
-        flag_bytes = bytes((word & 0xFF, (word >> 8) & 0xFF, (word >> 16) & 0xFF))
-    state = final_count | flag_bytes[0] << 8 | flag_bytes[1] << 16 | flag_bytes[2] << 24
-    memory[STATE_WORD] = state
-    memory[STATE_WORD + 1] = (state >> 8) & MASK
-    memory[STATE_WORD + 2] = (state >> 16) & MASK
+        flag_bytes = (case.get("panel_first", 0) & MASK).to_bytes(4, "little")
+    state_bytes = bytes((final_count,)) + flag_bytes + bytes((STATE_CANARY,))
+    for offset in range(3):
+        memory[STATE_WORD + offset] = int.from_bytes(state_bytes[offset:offset + 4], "little")
 
     # the column step: plus 48 on a nonzero direction word, minus otherwise
     x_value = case["x"] & MASK
@@ -246,6 +245,8 @@ def fixed_cases():
          "direction": 2, "panel_first": 9, "handle": 0xD0D003},   # null record
         {"count0": 5, "x": 0, "y": 0, "record": 0x200040,         # x at zero wraps the
          "direction": 0xFFFFFFFE, "panel_first": 0x123456, "handle": 0xE0E004},
+        {"count0": 4, "x": 96, "y": 120, "record": 0x200050,     # panel flag uses all
+         "direction": 1, "panel_first": 0x89ABCDEF, "handle": 0xF0F005},  # four bytes
     ]
 
 
@@ -256,7 +257,7 @@ def random_case(rng):
             "y": rng.getrandbits(32),
             "record": rng.choice((0, rng.randrange(0x20000000, 0x30000000))),
             "direction": rng.choice((0, 1, rng.getrandbits(32))),
-            "panel_first": rng.getrandbits(24),
+            "panel_first": rng.getrandbits(32),
             "handle": rng.getrandbits(32)}
 
 
