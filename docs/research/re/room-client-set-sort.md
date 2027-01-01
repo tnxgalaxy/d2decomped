@@ -15,8 +15,9 @@ bubble-sorted".
                     entry with line 0x453. A zero answer is fatal here too,
                     with line 0x45b — the same triple (message FUN_00408090,
                     internal error FUN_00408a60 with 0x6cc837, exit -1 through
-                    FUN_00681e09); no emulated case reaches it because the real
-                    scan answers 1 or halts.
+                    FUN_00681e09) — a branch the real scan never reaches (it
+                    answers 1 or halts), but the oracle's scripted scan hook
+                    does with answer 0 (its scan-refuses fixed case).
 0061a5cf..0061a5d7  EDI = [room+0x78] (the count) - 1, as a SIGNED compare: a
                     count of 0 or 1 skips the passes and runs the last check.
 0061a5e0..0061a629  bubble passes bounded n-1 .. 1: each pass walks i from 0 to
