@@ -88,8 +88,8 @@ class Rig:
         self.vdt_next = VDT_BASE
         machine.hook(KEYSET_F, self.on_keyset, 0)
         machine.hook(CLOSE_BOX_F, self.on_close_box, 0)
-        machine.hook(TAIL_ZERO_F, self.on_tail, 0)
-        machine.hook(TAIL_RANGE_F, self.on_tail, 0)
+        machine.hook(TAIL_ZERO_F, lambda e: self.on_tail(e, "zero"), 0)
+        machine.hook(TAIL_RANGE_F, lambda e: self.on_tail(e, "range"), 0)
 
     def plant_vobject(self, tag, query=False):
         """A planted object whose vtable calls back into scripted hooks."""
@@ -167,13 +167,15 @@ class Rig:
         return self.plan["query_answer"]
 
     def on_dtor(self, current, tag):
-        """A widget destructor: its one stack word is the destruction flag."""
-        self.events.append(("dtor", tag, current.arg(0)))
+        """A widget destructor: ECX the object it destroys, its one stack word
+        the destruction flag."""
+        self.events.append(("dtor", tag, current.mu.reg_read(UC_X86_REG_ECX),
+                            current.arg(0)))
         return 0
 
-    def on_tail(self, current):
-        """The selector's tail target."""
-        self.events.append(("tail",))
+    def on_tail(self, current, which):
+        """The selector's tail target: which of the two hooks was jumped to."""
+        self.events.append(("tail", which))
         return TAIL_ANSWER
 
 
@@ -203,13 +205,14 @@ def model(case, mutation=None):
     dtors = []
     arg = 0 if mutation == "dtor_arg_zero" else 1
     if case["a4"]:
-        dtors.append(("dtor", "a4", arg))
+        dtors.append(("dtor", "a4", case["_a4"], arg))
     if current_a8_tag:
-        dtors.append(("dtor", current_a8_tag, arg))
+        a8_obj = case["_other"] if current_a8_tag == "other" else case["_a8"]
+        dtors.append(("dtor", current_a8_tag, a8_obj, arg))
     if case["ac"]:
-        dtors.append(("dtor", "ac", arg))
+        dtors.append(("dtor", "ac", case["_ac"], arg))
     if case["b0"]:
-        dtors.append(("dtor", "b0", arg))
+        dtors.append(("dtor", "b0", case["_b0"], arg))
     if mutation == "dtor_order_swapped" and len(dtors) >= 2:
         dtors[0], dtors[1] = dtors[1], dtors[0]
     events.extend(dtors)
@@ -222,7 +225,7 @@ def model(case, mutation=None):
     else:
         fires = True if selector == 0 else 1 <= selector <= 4
     if fires:
-        events.append(("tail",))
+        events.append(("tail", "zero" if selector == 0 else "range"))
         eax = TAIL_ANSWER
     else:
         eax = case["nine_c"]
@@ -286,7 +289,9 @@ def compare(rig, seed, count, mutation=None):
     cases.extend(random_case(rng) for _ in range(max(0, count - len(cases))))
     for number, case in enumerate(cases):
         addrs = rig.prepare(case)          # fresh vobjects and planted globals per run
-        prepared = dict(case, _a8=addrs.get("a8", 0), _other=addrs.get("other", 0))
+        prepared = dict(case, _a8=addrs.get("a8", 0), _other=addrs.get("other", 0),
+                        _a4=addrs.get("a4", 0), _ac=addrs.get("ac", 0),
+                        _b0=addrs.get("b0", 0))
         want_model = model(prepared, mutation)
         got = rig.run_case(prepared)
         if got["events"] != want_model["events"]:
