@@ -101,13 +101,16 @@ def model(case, mutation):
 
 def _axis(low, margin, base, span, signed, either):
     """One axis' two conjuncts under the comparison reading a mutation picks;
-    the sums wrap like the CPU's."""
+    the sums wrap like the CPU's. With `either` the axis rejects as a whole on
+    either conjunct, so the caller's `and` over its two halves cannot undo it."""
     down, up, far = s32(low + margin), s32(low - margin), s32(base + span)
     if signed:
         first, second = down < base, up > far
     else:
         first, second = (down & MASK) < (base & MASK), (up & MASK) > (far & MASK)
-    return ((first or second) if either else first), second
+    if either:
+        return first or second, True
+    return first, second
 
 
 class Rig:
