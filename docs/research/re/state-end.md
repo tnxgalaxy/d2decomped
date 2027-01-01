@@ -49,6 +49,6 @@ that does not exist; random cases re-roll them. `--mutation-check` plants six
 defects in the model (`the_remfunc_field_moves`,
 `the_null_unit_is_not_rejected`, `the_remove_flag_moves`,
 `the_statlist_argument_order`, `the_cb_loses_the_state`,
-`the_stat_gate_field_moves`). Verified 2026-12-27: 308 cases at the default
-count, and `--mutation-check` at the default count and at `--count 1` on seeds
+`the_stat_gate_field_moves`). Verified 2026-12-27: 300 cases at the default
+count (the eight fixed cases included), and `--mutation-check` at the default count and at `--count 1` on seeds
 777 and 4242, every mutant caught by a fixed case. No MPQs are read.
