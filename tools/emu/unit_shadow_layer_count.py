@@ -146,7 +146,8 @@ class Rig:
         """The cel parse: the struct pointer plus the constants 0 and 1."""
         base = current.arg(0)
         self.events.append(("parse", current.r32(base),
-                            current.mu.mem_read(base + 5, 1)[0]))
+                            current.mu.mem_read(base + 5, 1)[0],
+                            current.arg(1), current.arg(2)))
         answers = self.plan["parse_answers"]
         answer = answers.pop(0) if answers else self.plan["parse_default"]
         if answer:
@@ -206,7 +207,7 @@ def model(case, mutation=None):
         cof_answer = cof_answers.pop(0) if cof_answers else case["cof_default"]
         if not cof_answer:
             continue
-        events.append(("parse", cof_word4, kind))
+        events.append(("parse", cof_word4, kind, 0, 1))
         parse_answer = parse_answers.pop(0) if parse_answers else case["parse_default"]
         if not parse_answer:
             if mutation == "skip_counts_anyway":
