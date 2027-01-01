@@ -18,8 +18,9 @@ byte - then calls the requirement pass with ECX = the copy:
     FUN_004C1BF0(ECX)              ; equipment_check's inner pass
     returns the callee's answer    (nothing touches EAX after the call)
 
-The observables are the call log - the eleven bytes read at the pointer the
-copy leaves - and the returned value with the frame: the run returns to the
+The observables are the call log - the pointer the copy leaves (the eleven
+bytes sit in the handler's own frame at [EBP-0xc]) and the eleven bytes read
+there - and the returned value with the frame: the run returns to the
 sentinel with ESP at its base.
 
 Six mutants - either dword or the frame pointer landing one byte off its
@@ -46,6 +47,7 @@ CHECK_F = 0x4C1BF0                  # the requirement pass; ECX the copy
 PACKET_LEN = 11                     # net-packets.md's size for ids 0x47/0x48
 
 BASE = emu.STACK + emu.STACK_SIZE - 0x1000   # machine.call's stack base
+FRAME_COPY = BASE - 0x14                     # PUSH EBP / MOV EBP,ESP / SUB ESP,0xc: [EBP-0xc]
 
 # (name, address, original byte, broken byte) — every original is checked
 # against game.exe's bytes with pefile before it is applied to a fresh
@@ -65,8 +67,8 @@ class CaseFailure(Exception):
 
 
 def plan(case):
-    """The call log: the pass is handed exactly the packet's bytes."""
-    return {"log": [("check", case["packet"])]}
+    """The call log: the pass is handed the frame copy holding the packet's bytes."""
+    return {"log": [("check", FRAME_COPY, case["packet"])]}
 
 
 class Rig:
@@ -81,7 +83,7 @@ class Rig:
 
     def _check(self, machine):
         pointer = machine.mu.reg_read(UC_X86_REG_ECX)   # the copy comes in ECX
-        self.log.append(("check", bytes(machine.read(pointer, PACKET_LEN))))
+        self.log.append(("check", pointer, bytes(machine.read(pointer, PACKET_LEN))))
         return self.check_answer
 
 
