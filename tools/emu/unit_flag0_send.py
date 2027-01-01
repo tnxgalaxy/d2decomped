@@ -29,7 +29,8 @@ Flow, from the disassembly:
   scmd_skill_at_xy (`FUN_0053D4D0`, seven words, `RET 0x1C`; EDX the same
   high bytes with a low byte 2, ECX the object) runs when
   `[[unit+0x14]+0xc]` is non-zero; its answer is EAX on return. A zero word
-  there skips only that send, leaving EAX the row pointer's shape above.
+  there skips that send and returns EAX holding that zero word (loaded just
+  before the test), not the row pointer's shape above.
 - The null-unit guard at the entry falls through to the fixed address 0x10
   (`MOVZX EDX,[ESI+0x10]` with ESI 0), which game.exe's image does not map:
   that path cannot run and has no case here.
@@ -93,6 +94,7 @@ class Rig:
 
         def send_12(e):
             self.events.append(("send_12", e.mu.reg_read(UC_X86_REG_ECX),
+                                e.mu.reg_read(UC_X86_REG_EDX),
                                 e.arg(0), e.arg(1), e.arg(2), e.arg(3), e.arg(4)))
             return 0
 
@@ -129,9 +131,11 @@ class Rig:
         extra = m.alloc(0x20)               # the +0x14 target: its +0xc must be non-zero
         obj_ptr = m.alloc(0x20) if case["objdata_ok"] else 0
         row_buf = m.alloc(0x1C0)
-        for offset, value in {4: case["row_index"], 0xc: case["c_field"],
-                              0x14: extra, 0xc4: case["flags"]}.items():
-            m.w32(unit + offset, value)
+        unit_view = m.view("unit", unit)
+        unit_view["class"] = case["row_index"]
+        unit_view.id = case["c_field"]
+        unit_view.data = extra
+        unit_view.flags = case["flags"]
         m.mu.mem_write(unit + 0x10, case["w10"].to_bytes(2, "little"))
         m.w32(extra + 0xc, case["link_val"])
         m.mu.mem_write(row_buf + ROW_FLAG_OFFSET, bytes([case["row_flag"]]))
@@ -152,7 +156,7 @@ def trace(case, *, flag_bit=1, row_from_index=True, mode_four=True,
     unit = case["_planted"]["unit"]
     obj = case["obj"]
     row_shape = _u32((case["_planted"]["row"] & 0xFFFFFF00) | case["row_flag"])
-    events = [("send_12", unit if swap_records else obj, first_queued,
+    events = [("send_12", unit if swap_records else obj, 0x0E, first_queued,
                case["c_field"], 3, (_u32(case["flags"]) >> flag_bit) & 1, case["w10"]),
               ("row", case["row_index"] if row_from_index else case["c_field"])]
     fb = case["row_flag"]
@@ -177,7 +181,7 @@ def trace(case, *, flag_bit=1, row_from_index=True, mode_four=True,
                            0, slot_word, 0))
             return {"events": events,
                     "eax": row_shape if not branch_answers_callee else case["r3"]}
-        return {"events": events, "eax": row_shape}
+        return {"events": events, "eax": case["link_val"]}   # EAX holds the zero link word
     return {"events": events, "eax": row_shape}
 
 
@@ -211,7 +215,7 @@ def fixed_cases():
              obj_byte=0x2D, obj=0x5EED0004, **base),
         dict(name="row_byte_no_branch", row_flag=8, w10=1, objdata_ok=True,
              obj_byte=0x2E, obj=0x5EED0005, **base),
-        dict(name="link_val_zero", row_flag=5, w10=1, objdata_ok=True,
+        dict(name="link_val_zero", row_flag=3, w10=1, objdata_ok=True,
              obj_byte=0x2F, obj=0x5EED0006, **dict(base, link_val=0)),
     ]
 
