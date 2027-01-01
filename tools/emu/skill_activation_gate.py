@@ -18,10 +18,11 @@ index, an index past the count or a null record. With bit 0x10 of record +6
 then FUN_005542c0 TargetPet (skills.md:2002) and FUN_00554d20 (the owner-match
 gate), each on the same units plus the target (and the index for the last two);
 all three zero returns 0, any nonzero answer passes. On the pass path the
-unit's target is dropped through FUN_00620c10(unit, 0) unless bit 1 of target
-+0xc4 is clear and no drop happens only when bit 1 is set together with either
-record +0x10 == 0xc under record +7 bit 0 (the mask at 0x6ce268), or the
-record shape check fails under that bit clear. Every exit restores EBX, ESI
+unit's target is dropped through FUN_00620c10(unit, 0) when bit 1 of target
++0xc4 is clear; with that bit set the shape test reads the target's type word
++0 and its +0x10 word: when they are 1 and 0xc the target is dropped unless
+record +7 bit 0 (the mask at 0x6ce268) is set, and when the shape test fails
+it is dropped only when that bit is set. Every exit restores EBX, ESI
 and EDI from the frame and answers 0 only on the two fail paths.
 
 ## Oracle
