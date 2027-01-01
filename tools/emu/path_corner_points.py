@@ -45,6 +45,8 @@ TOP = emu.STACK + emu.STACK_SIZE - 0x1000   # machine.call places its words just
 NODE_SIZE = 0x18                # x word at +8, y word at +0xa, next link at +0x14
 POINT_MAX = 78                  # the loop guard stops at count >= 0x4e
 SENTINEL = 0xABCD_ABCD          # fills the destination area before every run
+DST_WORDS = 77                  # the largest copy: 77 points, 308 bytes
+DST_BYTES = 4 * DST_WORDS
 # PUSH EBP; MOV EBP,ESP puts EBP four below the entry ESP (RET_MAGIC sits there):
 # the first collected point lands at EBP-0x14.
 FIRST_SLOT = TOP - 8 - 0x14
@@ -140,8 +142,8 @@ class Rig:
 
 def prepare(machine, case):
     """Plant the destination area and the node chain; fill in the pointers."""
-    obj = bytearray(0xE0)
-    for offset in range(0x9C, 0xE0, 4):
+    obj = bytearray(0x9C + DST_BYTES)
+    for offset in range(0x9C, 0x9C + DST_BYTES, 4):
         struct.pack_into("<I", obj, offset, SENTINEL)
     case.obj = machine.put(obj)
     case.dst = case.obj + 0x9C
@@ -165,18 +167,22 @@ def prepare(machine, case):
 def run_case(machine, rig, case, mutation=None):
     want_log, want_eax, want_words = simulate(case, mutation)
 
-    for offset in range(0x9C, 0xE0, 4):              # the destination area starts as sentinel
+    for offset in range(0x9C, 0x9C + DST_BYTES, 4):  # the destination area starts as sentinel
         machine.w32(case.obj + offset, SENTINEL)
     rig.log.clear()
 
-    eax = machine.call(ADDR, ecx=case.path, limit=100_000, regs={"eax": case.head})
+    eax = machine.call(ADDR, ecx=case.path, limit=100_000, require_return=True,
+                       regs={"eax": case.head})
+    esp = machine.mu.reg_read(emu.UC_X86_REG_ESP)
+    if esp != TOP:
+        raise CaseFailure(f"ESP differs: got {esp:#x}, want {TOP:#x}")
 
     if rig.log != list(want_log):
         raise CaseFailure(f"log differs:\n  got  {rig.log}\n  want {want_log}")
     if eax & M32 != want_eax:
         raise CaseFailure(f"EAX differs: got {eax:#x}, want {want_eax:#x}")
-    area = struct.unpack("<16I", machine.read(case.dst, 64))
-    expected_area = list(want_words) + [SENTINEL] * (16 - len(want_words))
+    area = struct.unpack(f"<{DST_WORDS}I", machine.read(case.dst, DST_BYTES))
+    expected_area = list(want_words) + [SENTINEL] * (DST_WORDS - len(want_words))
     if list(area) != expected_area:
         raise CaseFailure(f"destination differs:\n  got  {area}\n  want {expected_area}")
 
@@ -209,6 +215,8 @@ def fixed_cases():
         Case(((40000, 5), (0, 5), (25536, 5))),
         # A repeated tile: a zero first step is kept by the (-2, -2) sentinel.
         Case(((5, 5), (5, 5), (9, 9))),
+        # 78 nodes collect 77 points: the largest accepted copy, 77 words, answer 77.
+        Case(zigzag(78)),
         # 79 nodes collect 78 points: past the range, so no copy and 0.
         Case(zigzag(79)),
         # 100 nodes stop at the 78-point guard: no copy and 0.
