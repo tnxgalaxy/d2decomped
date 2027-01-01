@@ -34,9 +34,10 @@ found it, and both move calls' ECX (the source in one, the saved pair's y in
 the other) are pinned by the log. The data
 tables at DAT_0x744304, the row block and the prgfunc slots are planted; the
 prgfunc entries are distinct hooked addresses, so a wrong index is visible in
-the log. The observables are the call log (with ECX where a call takes it),
-the final EAX and the source's +0x28/+0x2c after the call - always the saved
-pair on any path that wrote them.
+the log. The observables are the call log (with ECX where a call takes it,
+the parked source+0x28 word at the dispatch and the overlay's kind stack
+word), the final EAX and the source's +0x28/+0x2c after the call - always the
+saved pair on any path that wrote them.
 
 Eleven mutants - the null-source check inverted, the row stride 0x23c becoming
 0x240, cltprgfunc read four bytes up, the prgfunc bound reading at-or-under
@@ -165,7 +166,8 @@ class Rig:
             self.log.append(("prgfunc", index,
                              _u32(machine.mu.reg_read(UC_X86_REG_ECX)),
                              _u32(machine.mu.reg_read(UC_X86_REG_EDX)),
-                             _u32(machine.arg(0))))
+                             _u32(machine.arg(0)),
+                             _u32(machine.r32(self.source + 0x28))))
             return self.cfg["prg_answer"]
         return handler
 
@@ -193,7 +195,8 @@ class Rig:
 
     def _overlay(self, machine):
         self.log.append(("overlay", _u32(machine.mu.reg_read(UC_X86_REG_ECX)),
-                         _u32(machine.mu.reg_read(UC_X86_REG_EDX))))
+                         _u32(machine.mu.reg_read(UC_X86_REG_EDX)),
+                         _u32(machine.arg(0))))          # the kind stack word
         return 0
 
     def _move_route(self, machine):
@@ -225,6 +228,18 @@ DEFAULTS = {
 }
 
 
+def parked_word(cfg):
+    """The word at source+0x28 when the dispatch runs: x when x is set and y is
+    zero (the store at 0x4c69d5 lands after the mode store), the mode byte when
+    a target was sent or a path move ran, the original when x and target are
+    both zero (nothing parsed the packet)."""
+    if cfg["x"]:
+        return cfg["mode"] & 0xFF if cfg["y"] else _u32(cfg["x"])
+    if cfg["target"]:
+        return cfg["mode"] & 0xFF
+    return ORIG_28
+
+
 def plan(rig, cfg):
     """The call log (with ECX where a callee takes it), the final EAX: a
     transcription of the gates, the dispatch and the tail."""
@@ -251,7 +266,8 @@ def plan(rig, cfg):
 
     prg = _s16(cfg["prg1"])
     if 0 <= prg < PRG_COUNT:
-        events.append(("prgfunc", prg, source, cfg["skill"], cfg["level"]))
+        events.append(("prgfunc", prg, source, cfg["skill"], cfg["level"],
+                       parked_word(cfg)))
         if cfg["prg_answer"]:
             if _s16(cfg["snd"]) > 0:
                 events.append(("sound", _u32(_s16(cfg["snd"])), source))
@@ -262,7 +278,7 @@ def plan(rig, cfg):
             if _s16(cfg["ovl"]) > 0:
                 events.append(("unit_target", source))
                 if cfg["unit_answer"]:
-                    events.append(("overlay", cfg["unit_answer"], _u32(_s16(cfg["ovl"]))))
+                    events.append(("overlay", cfg["unit_answer"], _u32(_s16(cfg["ovl"])), 2))
 
     events.append(("match_unit", source, unit_saved))
     if cfg["pair_found"] and not unit_saved:
@@ -333,7 +349,7 @@ FIXED = [
     ("sound_and_overlay", {"skill": 2, "prg1": 3, "snd": 5, "ovl": 4, "tgt_snd": 6}),
     ("targeted_move", {"target": TGT_VALUE, "unit_answer": 0, "mode": 0xAB,
                        "skill": 2, "prg1": 2}),
-    ("prgfunc_at_bound", {"skill": 3, "prg1": PRG_COUNT}),
+    ("prgfunc_at_bound", {"skill": 2, "prg1": PRG_COUNT}),
     ("target_sound_blocked", {"tgt_snd": 6, "unit_answer": 0,
                               "pair_found": 0, "skill": 1, "prg1": 1}),
     ("prg_refused", {"prg1": 1, "prg_answer": 0, "snd": 5}),
@@ -413,7 +429,7 @@ def main():
         try:
             verify(machine, rig, random_case(rng))
         except CaseFailure as err:
-            raise SystemExit(f"random case failed (seed {args.seed + made}): {err}") from None
+            raise SystemExit(f"random case {made} failed (seed {args.seed}): {err}") from None
         made += 1
     print(f"ok: {made} cases for FUN_{FUNC:08x} unit_cast_remote")
 
