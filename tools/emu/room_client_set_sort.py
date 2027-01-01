@@ -9,8 +9,9 @@ FUN_0061a5a0 takes no stack words (a plain `ret`); the room rides in EAX, as
 its callers FUN_0061a660 and FUN_0061a700 leave it (drlg.md:1910: "the sorted
 pointer set (+0x48 / +0x78)"). It forwards the room in EDX to the null scan
 FUN_0061a550 (which answers 1 or dies on a zero entry with line 0x453) and
-takes a zero answer as fatal itself with line 0x45b — a branch no emulated
-case reaches, since the real scan always answers 1. Then it bubble-sorts the
+takes a zero answer as fatal itself with line 0x45b — unreachable with the
+real scan, which always answers 1, but reached in the oracle through the
+scripted scan hook answering 0. Then it bubble-sorts the
 array at [room+0x48], [room+0x78] entries long, ascending and unsigned, in
 passes bounded n-1 .. 1; a pass without a swap returns straight away with EAX
 left at &arr[bound-1], and a bound that reaches zero runs the last check:
@@ -95,6 +96,7 @@ def simulate(case, mutation=None):
 
     words = list(case.entries[:case.count])
     bound = case.count - 1
+    ever_swapped = False                                 # a swap flag that never clears, for the mutant
     while bound > 0:                                     # the passes run n-1 .. 1
         swapped = False
         limit = bound + (1 if mutation == "the_pass_bound_is_one_more" else 0)
@@ -108,7 +110,10 @@ def simulate(case, mutation=None):
                         words[index], words[index + 1] = right, left
                     else:                                # the widened pass swaps with the zero pad
                         words.append(left)
-        if not swapped and mutation != "the_swap_flag_persists_across_passes":
+        if swapped:
+            ever_swapped = True
+        sticky = mutation == "the_swap_flag_persists_across_passes" and ever_swapped
+        if not swapped and not sticky:
             return tuple(log), False, case.arr + 4 * (bound - 1), tuple(words)   # a clean pass returns at once
         bound -= 1
     for index in range(case.count + (case.count if mutation == "the_verify_reads_one_entry_past_the_end" else 0)):
